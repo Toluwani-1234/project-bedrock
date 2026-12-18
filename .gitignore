@@ -1,0 +1,16 @@
+# Terraform
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+crash.log
+terraform.tfvars
+
+# Emulator rehearsal (local only)
+emulator_override.tf
+emulator.tfstate*
+.terraform-emulator/
+
+# Local secrets / credentials
+.env
+*.pem

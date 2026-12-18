@@ -1,0 +1,130 @@
+name: deploy
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "src/**"
+      - "helm/**"
+      - "k8s/**"
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+
+env:
+  AWS_REGION: us-east-1
+  AWS_ROLE_ARN: arn:aws:iam::504895205477:role/bedrock-github-actions
+  CLUSTER_NAME: project-bedrock-cluster
+  LBC_CHART_VERSION: 3.8.0
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - { service: adservice,             context: src/adservice }
+          - { service: cartservice,           context: src/cartservice/src }
+          - { service: checkoutservice,       context: src/checkoutservice }
+          - { service: currencyservice,       context: src/currencyservice }
+          - { service: emailservice,          context: src/emailservice }
+          - { service: frontend,              context: src/frontend }
+          - { service: loadgenerator,         context: src/loadgenerator }
+          - { service: paymentservice,        context: src/paymentservice }
+          - { service: productcatalogservice, context: src/productcatalogservice }
+          - { service: recommendationservice, context: src/recommendationservice }
+          - { service: shippingservice,       context: src/shippingservice }
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ env.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build and push ${{ matrix.service }}
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.context }}
+          platforms: linux/amd64
+          push: true
+          provenance: false
+          tags: ${{ steps.ecr.outputs.registry }}/project-bedrock/${{ matrix.service }}:${{ github.sha }}
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ env.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - uses: azure/setup-helm@v4
+
+      - name: Connect to the cluster
+        run: aws eks update-kubeconfig --name "$CLUSTER_NAME" --region "$AWS_REGION"
+
+      - name: Install or upgrade the AWS Load Balancer Controller
+        run: |
+          VPC_ID=$(aws ec2 describe-vpcs --filters Name=tag:Name,Values=project-bedrock-vpc \
+            --query 'Vpcs[0].VpcId' --output text)
+          helm repo add eks https://aws.github.io/eks-charts
+          helm repo update eks
+          helm upgrade --install aws-load-balancer-controller eks/aws-load-balancer-controller \
+            -n kube-system --version "$LBC_CHART_VERSION" \
+            --set clusterName="$CLUSTER_NAME" \
+            --set region="$AWS_REGION" \
+            --set vpcId="$VPC_ID" \
+            --set serviceAccount.create=true \
+            --set serviceAccount.name=aws-load-balancer-controller \
+            --wait --timeout 5m
+
+      - name: Deploy Online Boutique
+        run: |
+          ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
+          PREFIX="${ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com/project-bedrock"
+          TAG=${{ github.sha }}
+          REDIS=$(aws secretsmanager get-secret-value --secret-id project-bedrock/cart-redis \
+            --query SecretString --output text)
+          echo "::add-mask::$REDIS"
+          helm upgrade --install onlineboutique ./helm-chart \
+            -n online-boutique --create-namespace \
+            -f helm/values-eks.yaml \
+            --set images.repository="$PREFIX" \
+            --set images.tag="$TAG" \
+            --set cartDatabase.connectionString="$REDIS" \
+            --wait --timeout 10m
+
+      - name: Apply the Ingress
+        run: kubectl apply -f k8s/ingress.yaml
+
+      - name: Check the shop answers through the ALB
+        run: |
+          for i in $(seq 1 40); do
+            ALB=$(kubectl get ingress boutique-ingress -n online-boutique \
+              -o jsonpath='{.status.loadBalancer.ingress[0].hostname}')
+            if [ -n "$ALB" ]; then
+              CODE=$(curl -s -o /dev/null -w '%{http_code}' "http://$ALB/_healthz" || true)
+              echo "Attempt $i: $ALB -> $CODE"
+              if [ "$CODE" = "200" ]; then
+                echo "Store URL: http://$ALB"
+                exit 0
+              fi
+            else
+              echo "Attempt $i: ALB not ready yet"
+            fi
+            sleep 15
+          done
+          echo "http://$ALB/_healthz did not return 200"
+          exit 1

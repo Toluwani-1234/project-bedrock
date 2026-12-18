@@ -1,0 +1,11 @@
+# Overrides for the upstream Online Boutique chart (helm-chart/, unmodified).
+# images.repository, images.tag and cartDatabase.connectionString are passed with --set by the deploy step.
+cartDatabase:
+  type: redis
+  inClusterRedis:
+    create: false            # the cart uses ElastiCache instead
+frontend:
+  externalService: false     # the ALB replaces the LoadBalancer Service
+  platform: aws
+loadGenerator:
+  create: true

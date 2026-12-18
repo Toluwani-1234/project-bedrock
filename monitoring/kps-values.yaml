@@ -1,0 +1,26 @@
+# kube-prometheus-stack, release "kps" in namespace "monitoring".
+grafana:
+  # Grafana runs ~35s of DB migrations on first start; give it time before the liveness probe kicks in.
+  livenessProbe:
+    httpGet:
+      path: /api/health
+      port: 3000
+    initialDelaySeconds: 120
+    timeoutSeconds: 30
+    failureThreshold: 10
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      memory: 512Mi
+
+# EKS manages the control plane, so these components cannot be scraped.
+kubeControllerManager:
+  enabled: false
+kubeScheduler:
+  enabled: false
+kubeEtcd:
+  enabled: false
+kubeProxy:
+  enabled: false
