@@ -45,3 +45,15 @@ variable "services" {
     "shippingservice",
   ]
 }
+
+variable "github_repo_immutable" {
+  description = "Repository in GitHub immutable OIDC subject form (owner@id/repo@id)."
+  type        = string
+  default     = "Toluwani-1234@111239640/project-bedrock@1501667102"
+}
+
+variable "github_repo_immutable" {
+  description = "Repository in GitHub immutable OIDC subject form (owner@id/repo@id)."
+  type        = string
+  default     = "Toluwani-1234@111239640/project-bedrock@1501667102"
+}
